@@ -20,6 +20,14 @@ First, fill in the pathnames to:
 
 Second, fill in the time_label and the grouping_var to specify the set-up of your experiment (e.g. "weeks since treatment" x "treatment", or "days of age" x "genotype". Please note that the grouping_var is case sensitive and must match the label in the metadata.
 
+### Waveform timing
+
+For Roland CSVs, EasyRG reads `Length` and `Dist[s]` from each plot group and reconstructs each waveform using its raw-data offsets. The first sample is at 0 ms. Subsequent samples are spaced by `Dist[s]` converted to milliseconds, and each waveform is filtered at its own sampling rate. The bundled CSVs contain 512-point sweeps spanning about 350 ms and 160 ms from the first to the last sample.
+
+Set `roland_flash_reference_samples` from your acquisition protocol using the plot group and adaptation type (`scotopic` or `photopic`). Each entry counts sample intervals from the first sample. The bundled settings reconstruct Roland's analysis reference from the exported markers and raw samples. They use 29 intervals for Scotopic ERG I scotopic flashes (19.86 ms), 64 for Scotopic ERG II scotopic flashes (20.04 ms), and 51 for Scotopic ERG II photopic flashes (15.97 ms). The headers give sample spacing and length. Confirm the flash reference against the acquisition protocol or a recorded trigger when available.
+
+EasyRG computes the flash baseline from samples before the reference and measures a- and b-wave implicit times from that reference. The absolute peak times are measured from the first sample. `flicker_start_ms` sets the initial interval used for flicker baseline subtraction and peak exclusion. For preprocessed workbooks, set `nr_timepoints`, `timespan_perwave`, and `preprocessed_flash_reference_ms` for your data.
+
 ### Running the code
 <img width="1137" height="477" alt="Screenshot 2026-07-06 at 11 06 17" src="https://github.com/user-attachments/assets/c2f6645d-61c2-43ea-aebe-874a25e16b42" />
 <img width="1130" height="456" alt="Screenshot 2026-07-06 at 11 06 31" src="https://github.com/user-attachments/assets/207a770a-3420-4af5-8934-cae27b1b90da" />
