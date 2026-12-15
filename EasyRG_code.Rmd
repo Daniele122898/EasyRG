@@ -55,7 +55,7 @@ photopic_prestimulus_ms = 16
 #Initial interval used to center flicker traces and exclude early maxima.
 flicker_start_ms = 20
 
-#Timing for preprocessed workbooks and the matching original flicker protocol.
+#Timing for preprocessed workbooks. Roland CSVs use the timing in their headers.
 nr_timepoints = 512
 timespan_perwave = 350
 
@@ -221,23 +221,14 @@ df = df %>%
            StimFreq >= 1 ~ flicker_start_ms,
            adaptation == "scotopic" ~ scotopic_prestimulus_ms,
            adaptation == "photopic" ~ photopic_prestimulus_ms
-         )) %>%
-  group_by(waveform_id) %>%
-  mutate(
-    # Match the original flicker window and filter when the header describes its sweep.
-    legacy_flicker_clock = !incompatible_data & StimFreq > 1 & n() == nr_timepoints &
-      abs(max(Time) - timespan_perwave) < sample_interval_ms,
-    filter_interval_ms = if_else(legacy_flicker_clock,
-                                 timespan_perwave / nr_timepoints, sample_interval_ms),
-    analysis_time_ms = if_else(legacy_flicker_clock, row_number() * filter_interval_ms, Time),
-    inclusive_baseline = incompatible_data | legacy_flicker_clock
-  ) %>%
-  ungroup()
+         ),
+         # Preprocessed workbooks keep the original baseline window, which includes the reference.
+         inclusive_baseline = incompatible_data)
 
 invalid_reference = df %>%
   group_by(waveform_id) %>%
   summarise(measurement = first(Measurement_type), reference = first(reference_ms),
-            start = min(analysis_time_ms), end = max(analysis_time_ms),
+            start = min(Time), end = max(Time),
             inclusive = first(inclusive_baseline), .groups = "drop") %>%
   dplyr::filter(!is.finite(reference) | reference < start | reference >= end |
                   (!inclusive & reference == start))
@@ -266,10 +257,9 @@ test_plot
 ### Zero-centered data
 
 ```{r zero_center} 
-#Use the baseline window for each waveform's analysis clock.
+#Use the samples before each waveform's reference as its baseline.
 subtract_value = df %>%
-  dplyr::filter(analysis_time_ms < reference_ms |
-                  (inclusive_baseline & analysis_time_ms == reference_ms)) %>%
+  dplyr::filter(Time < reference_ms | (inclusive_baseline & Time == reference_ms)) %>%
   group_by(across(all_of(waveform_keys))) %>%
   summarise(subtract_val = mean(Volt), sd_val = sd(Volt), .groups = "drop")
 
@@ -446,7 +436,8 @@ b_waves = df_oneflash %>%
 
 a_waves = df_oneflash %>%
   group_by(waveform_id) %>%
-  dplyr::filter(row_number() %in% (which(diff(sign(diff(Volt_hpf))) == 2) - 1L),
+  # diff(sign(diff(x))) == 2 at position i marks a minimum at sample i + 1.
+  dplyr::filter(row_number() %in% (which(diff(sign(diff(Volt_hpf))) == 2) + 1L),
                 Time > reference_ms) %>%
   ungroup() %>%
   inner_join(select(b_waves, waveform_id, time_bwave), by = "waveform_id") %>%
@@ -560,12 +551,12 @@ if (has_flicker) {
   print(plot_flicker)
 
   # Match the original metadata-merge order and filter the concatenated traces.
-  # Filter each sampling rate as a separate series when a file contains mixed rates.
+  # Filter each sampling rate as a separate series at the interval from the CSV header.
   flicker_order = with(df_flicker, order(identifier, Measurement_type, StimFreq, PatId, waveform_id, Time))
   df_flicker = df_flicker[flicker_order, ] %>%
-    group_by(sample_interval_ms, filter_interval_ms) %>%
-    mutate(flicker_lpf = filter_waveform(Volt_0c, first(filter_interval_ms), lowpass, "low"),
-           flicker_hpf = filter_waveform(flicker_lpf, first(filter_interval_ms), highpass, "high")) %>%
+    group_by(sample_interval_ms) %>%
+    mutate(flicker_lpf = filter_waveform(Volt_0c, first(sample_interval_ms), lowpass, "low"),
+           flicker_hpf = filter_waveform(flicker_lpf, first(sample_interval_ms), highpass, "high")) %>%
     ungroup()
 } else {
   print("No flicker waveforms in this dataset.")
@@ -587,15 +578,15 @@ if (has_flicker) {
 ```{r flicker_peaks}
 if (has_flicker) {
   flicker_peaks = df_flicker %>%
-    group_by(sample_interval_ms, filter_interval_ms) %>%
+    group_by(sample_interval_ms) %>%
     dplyr::filter(row_number() %in% (which(diff(sign(diff(flicker_hpf))) == -2) + 1L),
-                  analysis_time_ms > flicker_start_ms) %>%
+                  Time > flicker_start_ms) %>%
     group_by(waveform_id) %>%
     top_n(3, flicker_hpf) %>%
     ungroup()
 
   flicker_valleys = df_flicker %>%
-    group_by(sample_interval_ms, filter_interval_ms) %>%
+    group_by(sample_interval_ms) %>%
     dplyr::filter(row_number() %in% (which(diff(sign(diff(flicker_hpf))) == 2) - 1L)) %>%
     group_by(waveform_id) %>%
     top_n(3, -flicker_hpf) %>%
