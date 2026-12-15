@@ -26,9 +26,9 @@ Second, fill in the time_label and the grouping_var to specify the set-up of you
 
 For Roland CSVs, EasyRG reads `Length` and `Dist[s]` from each plot group and reconstructs each waveform using its raw-data offsets. The first sample is at 0 ms. Subsequent samples are spaced by `Dist[s]` converted to milliseconds, and each waveform is filtered at its own sampling rate. The bundled CSVs contain 512-point sweeps spanning about 350 ms and 160 ms from the first to the last sample.
 
-Set `scotopic_prestimulus_ms` and `photopic_prestimulus_ms` from your acquisition protocol. These are elapsed times from the start of the sweep to the flash. Only the settings for the flash types in the data are used. For Roland files, EasyRG rounds each configured time to the nearest recorded sample using that waveform's sample interval. The example defaults of 20 ms for scotopic and 16 ms for photopic flash match the references reconstructed from Roland's exported markers and raw samples.
+Set `scotopic_prestimulus_ms` and `photopic_prestimulus_ms` from your acquisition protocol. These are elapsed times from the start of the sweep to the flash. The example defaults are 20 ms for scotopic and 16 ms for photopic flash, based on the references reconstructed from Roland's exported markers and raw samples. EasyRG uses the configured time directly, including when it falls between recorded samples. For example, a peak at 50.10 ms with a 16 ms pre-stimulus time has an implicit time of 34.10 ms.
 
-EasyRG computes the flash baseline before the reference and measures a- and b-wave implicit times from that reference. `flicker_start_ms` sets the initial interval used for flicker baseline subtraction and peak exclusion. Flicker analysis is skipped when the dataset contains no flicker traces. For preprocessed workbooks, set `nr_timepoints` and `timespan_perwave` for the time axis. The pre-stimulus settings are used directly in milliseconds for those workbooks.
+EasyRG computes the flash baseline before the reference and searches for flash peaks after it. `flicker_start_ms` sets the initial interval used for flicker baseline subtraction and peak exclusion. Flicker analysis is skipped when the dataset contains no flicker traces. For preprocessed workbooks, set `nr_timepoints` and `timespan_perwave` for the time axis.
 
 ### Running the code
 <img width="1137" height="477" alt="Screenshot 2026-07-06 at 11 06 17" src="https://github.com/user-attachments/assets/c2f6645d-61c2-43ea-aebe-874a25e16b42" />
@@ -44,11 +44,11 @@ When knitting to html, a pop-up will appear containing all the main data. Here y
 <img width="982" height="615" alt="Screenshot 2026-07-06 at 11 10 15" src="https://github.com/user-attachments/assets/3d4ef423-5887-4d96-8bcc-68a760df6777" />
 <img width="982" height="777" alt="Screenshot 2026-07-06 at 11 10 28" src="https://github.com/user-attachments/assets/d9c2edc8-21ab-45e6-8732-926eac34571b" />
 
-The html file will contain the plotted waveforms, as well as plots showing the average a- and b-wave amplitudes and the average flicker amplitude per group and timepoint. Statistics and normality tests are shown for these outcomes, but only the significant results are described in the tables to make it easier to read.
+The HTML report contains the plotted waveforms and group means with standard error bars for a-wave amplitude, b-wave amplitude, a- and b-wave implicit times, and flicker amplitude. For each fitted outcome, it shows ANOVA results, significant Tukey comparisons, residual plots, and Q–Q plots.
 
 <img width="1467" height="851" alt="Screenshot 2026-07-06 at 11 14 05" src="https://github.com/user-attachments/assets/020b414b-0c3f-44ef-90c7-d57478dd9b46" />
 
-The excel output file that is created, on the other hand, contains all calculated outcomes (for flash waveforms: amplitudes, implicit times, and area under the curve; for flicker waveforms: average amplitude and peak 2 amplitude). It also contains *all* results of the statistical tests, so not only the significant ones.
+The Excel workbook contains the flash and flicker measurements and all Tukey comparisons. It also contains separate ANOVA and Tukey sheets for a-wave and b-wave implicit time when those models can be fitted.
 
 ### Interactive plot
 

@@ -47,6 +47,7 @@ highpass = 3
 
 #Roland sample spacing and count come from each group's Dist[s] and Length fields.
 #Set the time from the start of the sweep to the flash, in milliseconds.
+#The configured time is used directly, even if it falls between two samples.
 #Only settings for adaptation types present in the flash data are used.
 scotopic_prestimulus_ms = 20
 photopic_prestimulus_ms = 16
@@ -221,14 +222,6 @@ df = df %>%
            adaptation == "scotopic" ~ scotopic_prestimulus_ms,
            adaptation == "photopic" ~ photopic_prestimulus_ms
          ))
-
-#Resolve the nominal flash time to the nearest recorded Roland sample.
-if (!incompatible_data) {
-  df = df %>%
-    mutate(reference_ms = if_else(StimFreq < 1,
-                                  round(reference_ms / sample_interval_ms) * sample_interval_ms,
-                                  reference_ms))
-}
 
 invalid_reference = df %>%
   group_by(waveform_id) %>%
@@ -653,12 +646,7 @@ if (remove_artifacts && nrow(to_remove) > 0L) {
 ```
 
 
-### ANOVA for b-wave amplitude
-
-#### Graphical view of data (b-wave amplitude)
-*Shown are the average b-wave amplitudes per group with SE errorbars. The numbers at the top describe the light intensity.*
-
-```{r bwave_stats, results='hide'}
+```{r flash_analysis_helpers, include=FALSE}
 # A single experimental group can yield waveform measurements without an ANOVA.
 format_anova_p_values = function(results) {
   if (!nrow(results)) {
@@ -712,330 +700,257 @@ data_summary = function(data, varname, groupnames){
   data_sum = rename(data_sum, c("mean" = varname))
   return(data_sum)
 }
-  
 
-bwave_data = data_summary(ERG_data, varname="bwave", 
-                    groupnames=c("stimulus", "timespan", "type", grouping_var))
+analyse_flash_outcome = function(data, outcome, title, y_label, tukey_sheet, anova_sheet = NULL) {
+  outcome_plot = NULL
+  if (any(is.finite(data[[outcome]]))) {
+    summary_data = data_summary(data, outcome,
+                                unique(c("stimulus", "timespan", "type", grouping_var)))
+    outcome_plot = ggplot(summary_data, aes(x = timespan, y = .data[[outcome]],
+                                           group = .data[[grouping_var]], color = .data[[grouping_var]])) +
+      facet_wrap(~ stimulus + type, scales = "free_y") +
+      geom_line() +
+      geom_point() +
+      geom_errorbar(aes(ymin = .data[[outcome]] - SE, ymax = .data[[outcome]] + SE), width = 0.1) +
+      labs(title = title, x = time_label, y = y_label) +
+      theme_linedraw()
+  }
 
+  formula = reformulate(paste(grouping_var, "* timespan"), response = outcome)
+  models = data %>%
+    dplyr::filter(is.finite(.data[[outcome]]), !is.na(.data[[grouping_var]]), !is.na(timespan)) %>%
+    group_by(stimulus, type) %>%
+    nest() %>%
+    dplyr::mutate(model = map(data, function(records) {
+      if (n_distinct(records[[grouping_var]]) < 2L || n_distinct(records$timespan) < 2L) {
+        return(NULL)
+      }
+      fitted_model = aov(formula, data = records)
+      if (df.residual(fitted_model) > 0L) fitted_model
+    })) %>%
+    dplyr::filter(map_lgl(model, ~ !is.null(.x))) %>%
+    ungroup()
 
-  
-bwave_stimulus = ggplot(data=bwave_data, aes(x=timespan, y=bwave, group=.data[[grouping_var]], color=.data[[grouping_var]])) +
-  facet_wrap(.~stimulus+type, scales="free_y")+
-  geom_line(aes(color=.data[[grouping_var]]))+
-  geom_point()+
-  geom_errorbar(aes(ymin=bwave-SE, ymax=bwave+SE), width=.1)+
-  labs(title="b-wave amplitude after different stimuli",
-        x =time_label, y = "b-wave (μV)")+
-  theme_linedraw()
+  anova = models %>%
+    dplyr::transmute(stimulus, type, results = map(model, broom::tidy)) %>%
+    unnest(results) %>%
+    format_anova_p_values()
 
-bwave_stimulus 
-
-#ANOVA formula
-anova_formula <- as.formula(
-  paste("bwave ~", grouping_var, "* timespan")
-)
-
-# run ANOVA for each stimulus
-anova_results <- ERG_data %>%
-  group_by(stimulus, type) %>%
-  nest() %>%
-  mutate(
-    n_groups = map_int(data, ~ n_distinct(.x[[grouping_var]])), #makes sure the code doesnt crash if you have one stimulus with only one group
-    model = map(
-      data,
-      ~ if (n_distinct(.x[[grouping_var]]) >= 2) {
-          aov(anova_formula, data = .x)
-        } else {
-          NULL
-        }
-    ),
-    anova_table = map(
-      model,
-      ~ if (is.null(.x)) {
-          NULL
-        } else {
-          broom::tidy(.x)
-        }
-    )
-  )
-
-anova_summary = anova_results %>%
-  select(stimulus, type, anova_table) %>%
-  unnest(anova_table) %>%
-  format_anova_p_values()
-
-anova_results_filtered <- anova_results %>%
-  dplyr::filter(map_lgl(model, ~ !is.null(.x)))
-
-#run Tukey
-tukey_results <- anova_results_filtered %>%
-  mutate(
-    tukey = map(model, ~ TukeyHSD(.x)),
-    
-    tukey_table = map(tukey, ~ {
-      broom::tidy(.x) %>%
-        mutate(
-          adj.p.value = paste0(
-            format.pval(
-              adj.p.value,
-              digits = 2,
-              eps = 0.001,
-              nsmall = 3
-            ),
-            
-            case_when(
-              as.numeric(adj.p.value) < 0.001 ~ "***",
-              as.numeric(adj.p.value) < 0.01  ~ "**",
-              as.numeric(adj.p.value) < 0.05  ~ "*",
-              TRUE ~ ""
-            )
+  tukey = models %>%
+    dplyr::transmute(stimulus, type, results = map(model, function(fitted_model) {
+      broom::tidy(TukeyHSD(fitted_model)) %>%
+        dplyr::mutate(adj.p.value = paste0(
+          format.pval(adj.p.value, digits = 2, eps = 0.001, nsmall = 3),
+          case_when(
+            adj.p.value < 0.001 ~ "***",
+            adj.p.value < 0.01 ~ "**",
+            adj.p.value < 0.05 ~ "*",
+            TRUE ~ ""
           )
-        )
-    })
-  )
+        ))
+    })) %>%
+    unnest(results)
 
-tukey_results = tukey_results %>%
-  mutate(
-    flextable = map(tukey_table, flextable)
-  )
+  if (!is.null(anova_sheet) && nrow(anova)) {
+    write.xlsx(as.data.frame(anova), file = output_workbook, sheetName = anova_sheet,
+               append = TRUE, row.names = FALSE)
+  }
+  tukey_significant = export_tukey_results(tukey, tukey_sheet)
 
-all_tukey = tukey_results %>%
-  select(stimulus, type, tukey_table) %>%
-  unnest(tukey_table)
+  list(plot = outcome_plot, anova = anova, tukey = tukey_significant, models = models)
+}
 
-tukey_signif = export_tukey_results(all_tukey, "bwave_pval")
-
-```
-
-***
-
-#### Results of ANOVA (b-wave amplitude)
-
-model information:
-* assumes equal groups (all combinations of timespan x grouping_var should have equal participants)
-* assumes an interaction between timespan x grouping_var
-* assumes normality and homoscedasticity. 
-
-The ANOVA is run separately for each stimulus.
-
-```{r anova_bwave}
-anova_summary
-```
-
-***
-
-#### Comparisons of all groups (b-wave amplitude)
-##### *only significant results are shown*
-
-```{r anova_tuk_bwave}
-
-tukey_signif
-```
-
-***
-
-#### Plots to check data quality (b-wave amplitude)
-
-##### *Residuals vs fitted should be a horizontal line with data points distributed more or less evenly around it. Visible numbers are outliers. Consider removing these.*
-
-##### *Q-Q plot should show all data points approximately in a straight line at a 45 degree angle. Large skews mean the data are not normally distributed. Consider a non-parametric approach.*
-
-*note: if you have many (near-)blind rats and just a few healthy rats, expect the QQ plot to be heavy-tailed and there to be a few outliers.*
-
-for more information on Q-Q plots and how to interpret them, check this [link](https://www.ucd.ie/ecomodel/Resources/QQplots_WebVersion.html)
-
-```{r bwave_normality}
-
-anova_results_filtered %>%
-  mutate(
-    plot_title = paste("Stimulus:", stimulus,
-                       "| Type:", type)
-  ) %>%
-  pwalk(function(model, plot_title, ...) {
-
-    par(mfrow = c(1, 2))  # side-by-side plots
-
-    # Residuals vs fitted
-    plot(
-      model,
-      which = 1,
-      main = paste("Residuals vs Fitted\n", plot_title)
-    )
-
-    # QQ plot
-    plot(
-      model,
-      which = 2,
-      main = paste("QQ Plot\n", plot_title)
-    )
+plot_flash_diagnostics = function(models) {
+  if (!nrow(models)) {
+    return(invisible(NULL))
+  }
+  previous_layout = par(mfrow = c(1, 2))
+  on.exit(par(previous_layout))
+  pwalk(list(models$model, models$stimulus, models$type), function(model, stimulus, type) {
+    title = paste(stimulus, type, sep = " | ")
+    plot(model, which = 1, main = paste("Residuals vs fitted", title, sep = "\n"))
+    if (any(is.finite(rstandard(model)))) {
+      plot(model, which = 2, main = paste("Q–Q plot", title, sep = "\n"))
+    }
   })
+}
+```
 
+### ANOVA for b-wave amplitude
+
+#### Graphical view of data
+
+Group means with standard error bars are shown for each stimulus and adaptation type.
+
+```{r bwave_amplitude_plot}
+bwave_amplitude = analyse_flash_outcome(
+  ERG_data, "bwave", "b-wave amplitude after different stimuli", "b-wave amplitude (µV)",
+  "bwave_pval"
+)
+if (is.null(bwave_amplitude$plot)) {
+  print("No valid b-wave amplitude measurements.")
+} else {
+  bwave_amplitude$plot
+}
+```
+
+#### Results of ANOVA
+
+The model tests the grouping variable, time point and their interaction for each stimulus and adaptation type.
+
+```{r bwave_amplitude_anova}
+if (nrow(bwave_amplitude$anova)) {
+  bwave_amplitude$anova
+} else {
+  print("No ANOVA results. The model requires measurements across groups and time points with residual degrees of freedom.")
+}
+```
+
+#### Tukey comparisons
+
+Significant contrasts are shown below. The Excel workbook contains all comparisons.
+
+```{r bwave_amplitude_tukey}
+bwave_amplitude$tukey
+```
+
+#### Residual and Q–Q plots
+
+```{r bwave_amplitude_normality}
+plot_flash_diagnostics(bwave_amplitude$models)
 ```
 
 ### ANOVA for a-wave amplitude
 
-#### Graphical view of data (a-wave amplitude)
-*Shown are the average b-wave amplitudes per group with SE errorbars. The numbers at the top describe the light intensity.*
+#### Graphical view of data
 
-```{r awave_stats, results='hide'}
+Group means with standard error bars are shown for each stimulus and adaptation type.
 
-awave_data = data_summary(ERG_data, varname="awave", 
-                     groupnames=c("stimulus", "timespan", "type", grouping_var))
-
-
-awave_stimulus = ggplot(data=awave_data, aes(x=timespan, y=awave, group=.data[[grouping_var]], color=.data[[grouping_var]])) +
-  facet_wrap(.~stimulus+type, scales="free_y")+
-  geom_line(aes(color=.data[[grouping_var]]))+
-  geom_point()+
-  geom_errorbar(aes(ymin=awave-SE, ymax=awave+SE), width=.1)+
-  labs(title="a-wave amplitude after different stimuli",
-        x =time_label, y = "a-wave (μV)")+
-    theme_linedraw()
-
-awave_stimulus
-
-
-#ANOVA formula
-anova_formula_awave <- as.formula(
-  paste("awave ~", grouping_var, "* timespan")
+```{r awave_amplitude_plot}
+awave_amplitude = analyse_flash_outcome(
+  ERG_data, "awave", "a-wave amplitude after different stimuli", "a-wave amplitude (µV)",
+  "awave_pval"
 )
-
-# run ANOVA for each stimulus
-anova_results_awave = ERG_data %>%
-  group_by(stimulus, type) %>%
-  nest() %>%
-  mutate(
-    n_groups = map_int(data, ~ n_distinct(.x[[grouping_var]])), #makes sure the code doesnt crash if you have one stimulus with only one group
-    model = map(
-      data,
-      ~ if (n_distinct(.x[[grouping_var]]) >= 2) {
-          aov(anova_formula_awave, data = .x)
-        } else {
-          NULL
-        }
-    ),
-    anova_table = map(
-      model,
-      ~ if (is.null(.x)) {
-          NULL
-        } else {
-          broom::tidy(.x)
-        }
-    )
-  )
-
-anova_summary_awave = anova_results_awave %>%
-  select(stimulus, type, anova_table) %>%
-  unnest(anova_table) %>%
-  format_anova_p_values()
-
-anova_results_awave_filtered = anova_results_awave %>%
-  dplyr::filter(map_lgl(model, ~ !is.null(.x)))
-
-
-#run Tukey
-tukey_results_awave = anova_results_awave_filtered %>%
-  mutate(
-    tukey = map(model, ~ TukeyHSD(.x)),
-    
-    tukey_table = map(tukey, ~ {
-      broom::tidy(.x) %>%
-        mutate(
-          adj.p.value = paste0(
-            format.pval(
-              adj.p.value,
-              digits = 2,
-              eps = 0.001,
-              nsmall = 3
-            ),
-            
-            case_when(
-              as.numeric(adj.p.value) < 0.001 ~ "***",
-              as.numeric(adj.p.value) < 0.01  ~ "**",
-              as.numeric(adj.p.value) < 0.05  ~ "*",
-              TRUE ~ ""
-            )
-          )
-        )
-    })
-  )
-
-tukey_results_awave = tukey_results_awave %>%
-  mutate(
-    flextable = map(tukey_table, flextable)
-  )
-
-all_tukey_awave = tukey_results_awave %>%
-  select(stimulus, type, tukey_table) %>%
-  unnest(tukey_table)
-
-
-tukey_awave_signif = export_tukey_results(all_tukey_awave, "awave_pval")
+if (is.null(awave_amplitude$plot)) {
+  print("No valid a-wave amplitude measurements.")
+} else {
+  awave_amplitude$plot
+}
 ```
 
-***
+#### Results of ANOVA
 
-#### Results of ANOVA (a-wave amplitude)
+The model tests the grouping variable, time point and their interaction for each stimulus and adaptation type.
 
-model information:
-* assumes equal groups (all combinations of timespan x grouping_var should have equal participants)
-* assumes an interaction between timespan x grouping_var
-* assumes normality and homoscedasticity. 
-
-```{r anova_awave}
-anova_summary_awave
+```{r awave_amplitude_anova}
+if (nrow(awave_amplitude$anova)) {
+  awave_amplitude$anova
+} else {
+  print("No ANOVA results. The model requires measurements across groups and time points with residual degrees of freedom.")
+}
 ```
 
-***
+#### Tukey comparisons
 
-#### Comparisons of all groups (a-wave amplitude)
-##### *only significant results are shown*
+Significant contrasts are shown below. The Excel workbook contains all comparisons.
 
-```{r anova_tuk_awave}
-
-tukey_awave_signif
+```{r awave_amplitude_tukey}
+awave_amplitude$tukey
 ```
 
-***
+#### Residual and Q–Q plots
 
-#### Plots to check data quality (a-wave amplitude)
-
-##### *Residuals vs fitted should be a horizontal line with data points distributed more or less evenly around it. Visible numbers are outliers. Consider removing these.*
-
-##### *Q-Q plot should show all data points approximately in a straight line at a 45 degree angle. Large skews mean the data are not normally distributed. Consider a non-parametric approach.*
-
-*note: if you have many (blind) knockout rats and just a few WT rats, expect the QQ plot to be heavy-tailed and there to be a few outliers.*
-
-for more information on Q-Q plots and how to interpret them, check this [link](https://www.ucd.ie/ecomodel/Resources/QQplots_WebVersion.html)
-
-```{r awave_normality}
-
-anova_results_awave_filtered %>%
-  mutate(
-    plot_title = paste("Stimulus:", stimulus,
-                       "| Type:", type)
-  ) %>%
-  pwalk(function(model, plot_title, ...) {
-
-    par(mfrow = c(1, 2))  # side-by-side plots
-
-    # Residuals vs fitted
-    plot(
-      model,
-      which = 1,
-      main = paste("Residuals vs Fitted\n", plot_title)
-    )
-
-    # QQ plot
-    plot(
-      model,
-      which = 2,
-      main = paste("QQ Plot\n", plot_title)
-    )
-  })
-
+```{r awave_amplitude_normality}
+plot_flash_diagnostics(awave_amplitude$models)
 ```
 
+### ANOVA for b-wave implicit time
+
+#### Graphical view of data
+
+Group means with standard error bars are shown for each stimulus and adaptation type.
+
+```{r bwave_timing_plot}
+bwave_timing = analyse_flash_outcome(
+  ERG_data, "bwave_imp_time", "b-wave implicit time after different stimuli", "b-wave implicit time (ms)",
+  "bwave_imp_time_tukey", "bwave_imp_time_anova"
+)
+if (is.null(bwave_timing$plot)) {
+  print("No valid b-wave implicit time measurements.")
+} else {
+  bwave_timing$plot
+}
+```
+
+#### Results of ANOVA
+
+The model tests the grouping variable, time point and their interaction for each stimulus and adaptation type.
+
+```{r bwave_timing_anova}
+if (nrow(bwave_timing$anova)) {
+  bwave_timing$anova
+} else {
+  print("No ANOVA results. The model requires measurements across groups and time points with residual degrees of freedom.")
+}
+```
+
+#### Tukey comparisons
+
+Significant contrasts are shown below. The Excel workbook contains all comparisons.
+
+```{r bwave_timing_tukey}
+bwave_timing$tukey
+```
+
+#### Residual and Q–Q plots
+
+```{r bwave_timing_normality}
+plot_flash_diagnostics(bwave_timing$models)
+```
+
+### ANOVA for a-wave implicit time
+
+#### Graphical view of data
+
+Group means with standard error bars are shown for each stimulus and adaptation type.
+
+```{r awave_timing_plot}
+awave_timing = analyse_flash_outcome(
+  ERG_data, "awave_imp_time", "a-wave implicit time after different stimuli", "a-wave implicit time (ms)",
+  "awave_imp_time_tukey", "awave_imp_time_anova"
+)
+if (is.null(awave_timing$plot)) {
+  print("No valid a-wave implicit time measurements.")
+} else {
+  awave_timing$plot
+}
+```
+
+#### Results of ANOVA
+
+The model tests the grouping variable, time point and their interaction for each stimulus and adaptation type.
+
+```{r awave_timing_anova}
+if (nrow(awave_timing$anova)) {
+  awave_timing$anova
+} else {
+  print("No ANOVA results. The model requires measurements across groups and time points with residual degrees of freedom.")
+}
+```
+
+#### Tukey comparisons
+
+Significant contrasts are shown below. The Excel workbook contains all comparisons.
+
+```{r awave_timing_tukey}
+awave_timing$tukey
+```
+
+#### Residual and Q–Q plots
+
+```{r awave_timing_normality}
+plot_flash_diagnostics(awave_timing$models)
+```
 
 ### ANOVA for flicker peak2 amplitude
 
