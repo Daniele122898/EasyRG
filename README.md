@@ -24,11 +24,11 @@ Second, fill in the time_label and the grouping_var to specify the set-up of you
 
 ### Waveform timing
 
-For Roland CSVs, EasyRG reads `Length` and `Dist[s]` from each plot group and reconstructs each waveform using its raw-data offsets. The first sample is at 0 ms. Subsequent samples are spaced by `Dist[s]` converted to milliseconds, and each waveform is filtered at its own sampling rate. The bundled CSVs contain 512-point sweeps spanning about 350 ms and 160 ms from the first to the last sample.
+For Roland CSVs, EasyRG reads `Length` and `Dist[s]` from each plot group and reconstructs each waveform using its raw-data offsets. The first sample is at 0 ms. Subsequent samples are spaced by `Dist[s]` converted to milliseconds. Each flash waveform is filtered at its own sampling rate. The bundled CSVs contain 512-point sweeps spanning about 350 ms and 160 ms from the first to the last sample.
 
 Set `scotopic_prestimulus_ms` and `photopic_prestimulus_ms` from your acquisition protocol. These are elapsed times from the start of the sweep to the flash. The example defaults are 20 ms for scotopic and 16 ms for photopic flash, based on the references reconstructed from Roland's exported markers and raw samples. EasyRG uses the configured time directly, including when it falls between recorded samples. For example, a peak at 50.10 ms with a 16 ms pre-stimulus time has an implicit time of 34.10 ms.
 
-EasyRG computes the flash baseline before the reference and searches for flash peaks after it. `flicker_start_ms` sets the initial interval used for flicker baseline subtraction and peak exclusion. Flicker analysis is skipped when the dataset contains no flicker traces. For preprocessed workbooks, set `nr_timepoints` and `timespan_perwave` for the time axis.
+EasyRG computes the flash baseline before the reference and searches for flash peaks after it. Flicker filtering uses the original recording order on the combined traces at each sampling rate. The highest three peaks and deepest three valleys are then selected for each trace. `flicker_start_ms` defines the initial interval used to center the trace and exclude early maxima. Roland flicker sweeps matching `nr_timepoints` and `timespan_perwave` use the original sample grid for this step and filtering. Reported flicker times and frequencies use the exported sampling interval. Flicker analysis is skipped when the dataset contains no flicker traces. For preprocessed workbooks, set `nr_timepoints` and `timespan_perwave` for the time axis.
 
 ### Running the code
 <img width="1137" height="477" alt="Screenshot 2026-07-06 at 11 06 17" src="https://github.com/user-attachments/assets/c2f6645d-61c2-43ea-aebe-874a25e16b42" />
