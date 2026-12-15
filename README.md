@@ -18,6 +18,8 @@ First, fill in the pathnames to:
 2) A file containing the metadata, formatted according to the metadata_template
 3) An output folder to export the excel file to. This folder can contain other files.
 
+Set `output_name` to name the exported Excel workbook. For example, `"Rat study"` saves `Rat study.xlsx` in the output folder. The default is `output.xlsx`.
+
 Second, fill in the time_label and the grouping_var to specify the set-up of your experiment (e.g. "weeks since treatment" x "treatment", or "days of age" x "genotype". Please note that the grouping_var is case sensitive and must match the label in the metadata.
 
 ### Waveform timing
@@ -64,7 +66,7 @@ You can play with the facets and coloring of the plot here to explore your data 
 
 ### Automated artifact removal (BETA)
 
-In our latest update, we introduced an option for automated artifact removal. The handbook describes how this works. Automated artifact removal is not yet recommended as part of the standard ERG pipeline, but feel free to test it out and let us know how it works for you or if you have any suggestions. If you do perform automated artifact removal, the removed artifacts will be plotted in the html file and the information on the waveforms will be included in the Excel file (as in the image below).
+Set `remove_artifacts = TRUE` to try the beta artifact filter. It scores each waveform using pre-flash baseline variability (flash traces only), the difference between the mean voltages in the first and last 20 ms, and the ratio of that difference to total voltage movement. High-certainty mode removes scores of 2 or higher. Low-certainty mode removes scores of 1 or higher. Removed waveforms are plotted in the HTML report and listed on the `Removed_artifacts` sheet in the Excel workbook. The handbook describes the scoring thresholds and the beta status of this option.
 
 <img width="1240" height="400" alt="Screenshot 2026-09-24 at 12 14 03" src="https://github.com/user-attachments/assets/3ab24340-7297-43c7-868d-f7a516babee2" />
 

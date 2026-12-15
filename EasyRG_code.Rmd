@@ -12,6 +12,7 @@ output: html_document
 input_folder = "FILL IN THE INPUT FOLDER PATH HERE"
 input_metadata = "FILL IN THE METADATA PATH HERE"
 output_folder = "FILL IN THE OUTPUT FOLDER PATH HERE"
+output_name = "output" #Excel workbook name, with or without .xlsx.
 
 #Please set your parameters here.
 
@@ -60,6 +61,15 @@ timespan_perwave = 350
 #If you have incompatible raw data and are uploading pre-processed data, set this to TRUE 
 
 incompatible_data = FALSE
+
+if (length(output_name) != 1L || is.na(output_name) || !nzchar(trimws(output_name)) ||
+    grepl("/", output_name, fixed = TRUE) || grepl("\\", output_name, fixed = TRUE)) {
+  stop("Set output_name to a workbook name. Set its folder in output_folder.")
+}
+output_workbook = file.path(output_folder, output_name)
+if (!grepl("[.]xlsx$", output_name, ignore.case = TRUE)) {
+  output_workbook = paste0(output_workbook, ".xlsx")
+}
 ```
 
 ```{r setup, include=FALSE}
@@ -278,136 +288,64 @@ df_oneflash = df_0c %>% dplyr::filter(StimFreq < 1 ) #stimfreq >1 means it is a 
 
 ```
 
-```{r}
-if (remove_artifacts == TRUE) {
-#First artifact score: baseline instability
-artifact_baseline = subtract_value %>% dplyr::filter(sd_val >= 0.000005)
+```{r score_artifacts, include=FALSE}
+to_remove = NULL
+if (remove_artifacts) {
+  artifact_scores = df_0c %>%
+    group_by(across(all_of(waveform_keys))) %>%
+    arrange(Time, .by_group = TRUE) %>%
+    summarise(
+      start_mean = mean(Volt_0c[Time - min(Time) < 20]),
+      end_mean = mean(Volt_0c[max(Time) - Time < 20]),
+      net_change = abs(end_mean - start_mean),
+      total_movement = sum(abs(diff(Volt_0c))),
+      drift_ratio = if (total_movement > 0) net_change / total_movement else 0,
+      .groups = "drop"
+    ) %>%
+    left_join(select(subtract_value, waveform_id, sd_val), by = "waveform_id") %>%
+    mutate(
+      # Voltages are in µV here. The original voltage thresholds were 5e-6 and 2e-4 V.
+      baseline_flag = as.integer(StimFreq < 1 & coalesce(sd_val >= 5, FALSE)),
+      drift_flag = 2L * as.integer(drift_ratio > 0.25),
+      slope_flag = as.integer(net_change > 200),
+      artifact_score = baseline_flag + drift_flag + slope_flag
+    ) %>%
+    select(all_of(waveform_keys), baseline_flag, drift_flag, slope_flag, artifact_score)
 
-artifact_df = df_0c
-#Calculating some features of the waveforms
-waveform_features <- artifact_df %>%
-  arrange(identifier, Measurement_type, StimFreq, PatId, Time) %>%
-  group_by(across(all_of(waveform_keys))) %>%
-  summarise(
-    
-    # overall slope
-    slope = coef(lm(Volt_0c ~ Time))[2],
-    
-    # change from beginning to end
-    baseline = mean(Volt_0c[1:20], na.rm = TRUE),
-    end_value = mean(tail(Volt_0c, 20), na.rm = TRUE),
-    drift = end_value - baseline,
-    
-    # how much of the total movement is in one direction
-    net_change = abs(end_value - baseline),
-    total_movement = sum(abs(diff(Volt_0c)), na.rm = TRUE),
-    drift_ratio = net_change / total_movement,
-    
-    .groups = "drop"
-  )
+  minimum_score = if (high_certainty) 2L else 1L
+  to_remove = dplyr::filter(artifact_scores, artifact_score >= minimum_score)
 
-#Second artifact score: drift ratio (drift normalized to total movement of the waveform)
-artifact_drift = waveform_features %>% dplyr::filter(drift_ratio > 0.25)
-
-#Third artifact score: directionality
-artifact_slope = waveform_features %>% dplyr::filter(net_change > 0.0002 | net_change < -0.0002)
-
-
-a1 <- artifact_baseline %>%
-  distinct(across(all_of(waveform_keys))) %>%
-  mutate(baseline_flag = if_else(StimFreq < 1, 1, 0))
-
-a2 <- artifact_drift %>%
-  distinct(across(all_of(waveform_keys))) %>%
-  mutate(drift_flag = 2)
-
-a3 <- artifact_slope %>%
-  distinct(across(all_of(waveform_keys))) %>%
-  mutate(slope_flag = 1)
-
-
-artifact_scores <- full_join(
-  a1, a2,
-  by = waveform_keys
-) %>%
-  full_join(
-    a3,
-    by = waveform_keys
-  ) %>%
-  mutate(
-    across(ends_with("_flag"), ~ replace_na(.x, 0)),
-    artifact_score = baseline_flag + drift_flag + slope_flag
-  )
-
-high_artifact_chance = artifact_scores %>% dplyr::filter(artifact_score >= 2)
-low_artifact_chance = artifact_scores %>% dplyr::filter(artifact_score == 1)
-
-high_artifact_chance_df = merge(df_0c,high_artifact_chance,by=waveform_keys)
-low_artifact_chance_df = merge(df_0c,low_artifact_chance,by=waveform_keys)
+  # To retain a flagged waveform, exclude its waveform_id from to_remove here.
 }
 ```
 
-### If artifacts were removed automatically, they will be plotted here:
+### Automated artifact removal
 
-```{r}
-if (remove_artifacts == TRUE) {
-#create dataframe containing the artifacts that should be removed
-#you can easily modify this dataframe to contain more or less waveforms if you want to manually adjust anything.
-
-if (high_certainty == TRUE){
-to_remove = high_artifact_chance
-
-high_artifact_chance_plot = ggplot(data=high_artifact_chance_df, aes(x=Time, y=Volt_0c, color=PatId, group=waveform_id)) +
-  facet_grid(Measurement_type+StimFreq~identifier)+
-  geom_line(show.legend = FALSE)+
-  labs(title = "Removed waveforms (high-score waveforms only)")
-
-high_artifact_chance_plot
-
-}else{
-to_remove = rbind(high_artifact_chance, low_artifact_chance)
-
-low_certainty_df = merge(df_0c,to_remove,by=waveform_keys)
-
-low_certainty_plot = ggplot(data=low_artifact_chance_df, aes(x=Time, y=Volt_0c, color=PatId, group=waveform_id)) +
-  facet_grid(Measurement_type+StimFreq~identifier)+
-  geom_line(show.legend = FALSE)+
-  labs(title = "Removed waveforms (low-score waveforms included)")
-
-low_certainty_plot
-
-}
-}
-```
-
-```{r}
-if (remove_artifacts == TRUE) {
-#Want to keep a waveform that is in the dataframe? Use the following code (remove the hashtag first):
-
-#to_remove = to_remove %>% dplyr::filter(identifier != "your identifier" | Measurement_type != "your measurement type" | PatId != "your PatId")
-  
-df_0c = df_0c %>%
-  anti_join(
-    to_remove,
-    by = waveform_keys
-  )
-  
-  print("Artifacts were removed. New dataset without artifacts:")
-  
-  test_plot_0c = ggplot(data=df_0c, aes(x=Time, y=Volt_0c, color=PatId, group=waveform_id)) +
-  facet_grid(Measurement_type+StimFreq~identifier)+
-  geom_line(show.legend = FALSE)
-
-  test_plot_0c
-  
-}else{
+```{r remove_artifacts}
+if (!remove_artifacts) {
   print("Artifacts were not automatically removed.")
+} else if (!nrow(to_remove)) {
+  print("No waveforms met the artifact removal threshold.")
+} else {
+  removed_waveforms = semi_join(df_0c, to_remove, by = waveform_keys)
+  retained_waveforms = anti_join(df_0c, to_remove, by = waveform_keys)
+  if (!nrow(retained_waveforms) ||
+      (any(df_0c$StimFreq < 1) && !any(retained_waveforms$StimFreq < 1))) {
+    stop("Artifact removal left no single-flash waveforms for analysis. Review the removal settings.")
+  }
+
+  print(ggplot(removed_waveforms, aes(Time, Volt_0c, color = PatId, group = waveform_id)) +
+          facet_grid(Measurement_type + StimFreq ~ identifier) +
+          geom_line(show.legend = FALSE) +
+          labs(title = "Removed waveforms"))
+
+  df_0c = retained_waveforms
+  print(ggplot(df_0c, aes(Time, Volt_0c, color = PatId, group = waveform_id)) +
+          facet_grid(Measurement_type + StimFreq ~ identifier) +
+          geom_line(show.legend = FALSE) +
+          labs(title = "Waveforms after artifact removal"))
 }
-
 ```
-
-
-
 
 ```{r filter}
 filter_waveform = function(voltage, sample_interval_ms, cutoff_hz, type) {
@@ -702,19 +640,15 @@ if (has_flicker) {
 ```
 
 ```{r export_measurements, include=FALSE}
-write.xlsx(ERG_data, file = file.path(output_folder, "output.xlsx"), sheetName="flash", row.names=FALSE)
+write.xlsx(ERG_data, file = output_workbook, sheetName="flash", row.names=FALSE)
 if (nrow(flicker_stats)) {
-  write.xlsx(flicker_stats, file = file.path(output_folder, "output.xlsx"),
+  write.xlsx(flicker_stats, file = output_workbook,
              sheetName = "flicker", append = TRUE, row.names = FALSE)
 }
 
-if(exists("to_remove")){
-  
-to_remove = to_remove %>%
-  dplyr::ungroup()
-
-write.xlsx(as.data.frame(to_remove), file = file.path(output_folder, "output.xlsx"), sheetName="Removed_artifacts", append=TRUE, row.names=FALSE)
-  
+if (remove_artifacts && nrow(to_remove) > 0L) {
+  write.xlsx(as.data.frame(to_remove), file = output_workbook,
+             sheetName = "Removed_artifacts", append = TRUE, row.names = FALSE)
 }
 ```
 
@@ -746,7 +680,7 @@ export_tukey_results = function(results, sheet) {
   if (!nrow(results)) {
     return(results)
   }
-  write.xlsx(as.data.frame(results), file = file.path(output_folder, "output.xlsx"),
+  write.xlsx(as.data.frame(results), file = output_workbook,
              sheetName = sheet, append = TRUE, row.names = FALSE)
   dplyr::filter(results, str_detect(adj.p.value, "\\*"))
 }
