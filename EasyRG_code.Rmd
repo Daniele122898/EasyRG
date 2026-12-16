@@ -96,8 +96,14 @@ knitr::opts_chunk$set(echo=FALSE, message=FALSE, warning=FALSE)
 
 ```{r roland_import, include=FALSE}
 read_roland = function(file) {
-  # Roland rows have different widths. read_csv retains the remaining fields in ...4.
-  raw = suppressWarnings(read_csv(file, col_types = cols(.default = col_character())))
+  # Roland rows have different widths. Keep the first three fields and put the rest
+  # of each row in ...4. Rows are split directly because spreadsheet programs such as
+  # Excel pad every row, including the first, with trailing commas when saving a CSV.
+  lines = sub("[,[:space:]]+$", "", readLines(file, warn = FALSE))[-1L]
+  fields = str_match(lines[nzchar(lines)], "^([^,]*),?([^,]*),?([^,]*),?(.*)$")
+  raw = tibble(Clinic = fields[, 2], Address = fields[, 3], Operator = fields[, 4],
+               `...4` = fields[, 5]) %>%
+    mutate(across(everything(), ~ na_if(str_trim(.x), "")))
   group_rows = which(raw$Clinic == "Plots of Group")
   channel_headers = which(raw$Clinic == "Chan" & raw$Operator == "Range(+/-[V])")
   patient_headers = which(raw$Clinic == "Patient")
