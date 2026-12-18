@@ -491,7 +491,11 @@ if (no_negatives == TRUE){
   print("Negative b-wave values were maintained.")
 }
 
-ERG_data = data.frame(waveform_id = waves$waveform_id, identifier = waves$identifier, Eye=waves$Measurement_type, StimFreq= waves$StimFreq, PatId =waves$PatId, awave = waves$awave_true, bwave = waves$bwave_true - waves$NAto0, bwave_abs =  waves$bwave_true, awave_imp_time = waves$time_awave - waves$reference_ms, bwave_imp_time = waves$time_bwave - waves$reference_ms, awave_abs_time = waves$time_awave, bwave_abs_time = waves$time_bwave)
+#The b-wave amplitude is measured from the a-wave trough. An absent b-wave (time_bwave is NA)
+#keeps its own value (0 or NA) instead of becoming the a-wave amplitude.
+waves$bwave_peak_to_trough = ifelse(is.na(waves$time_bwave), waves$bwave_true, waves$bwave_true - waves$NAto0)
+
+ERG_data = data.frame(waveform_id = waves$waveform_id, identifier = waves$identifier, Eye=waves$Measurement_type, StimFreq= waves$StimFreq, PatId =waves$PatId, awave = waves$awave_true, bwave = waves$bwave_peak_to_trough, bwave_abs =  waves$bwave_true, awave_imp_time = waves$time_awave - waves$reference_ms, bwave_imp_time = waves$time_bwave - waves$reference_ms, awave_abs_time = waves$time_awave, bwave_abs_time = waves$time_bwave)
 
 ERG_data$bwave[ERG_data$bwave < 0] = 0
 ERG_data$bwave_imp_time[ERG_data$bwave == 0] = NA
